@@ -436,6 +436,8 @@ local MR = {
 	mmLine = { 0.75, 0.85, 1, 0.55 }, mmHot = { 0.35, 1, 0.45, 1 },
 	mmFill = false, mmFillA = 0.12, mmPulse = true, mmGrow = true, mmMark = true, mmText = false,
 	mmOnlyNear = false,
+	-- "Zed Offset": your minimap arrow moved this many px right and up from the minimap's middle
+	mmArrowX = 0, mmArrowY = 0,
 };
 local NEAR = 50;            -- "only near a lair": shown while one is this far past the ring at most
 local MAXDOTS = 400;
@@ -791,6 +793,109 @@ function G.UpdateRing(n)
 	return n;
 end
 
+---------------------------------------------------------------------------------------------
+-- Your arrow on the minimap, in its middle. The game draws its own a little off the middle (it
+-- turns round a point about 2.5 px up and right of it), so the range ring and pins sat off it.
+-- The game's is taken away (an empty name for Minimap:SetPlayerModel; its own file brings it
+-- back) and the same arrow drawn in the middle instead, turned the way you face. Left to Survivor
+-- UI while its own marker is chosen there (it takes the game's arrow away itself).
+
+local ARROW_MODEL = "Interface\\Minimap\\MinimapArrow.mdx";
+-- the same arrow as an image; its art's middle (half a texel left of the image's); its size on a
+-- minimap 140 px across, as the game's own shows
+G.ARROW = { tex = "Interface\\Minimap\\MinimapArrow", u = 15.5 / 32, v = 16 / 32, size = 31 };
+
+local arrow = CreateFrame("Frame", "ASTMinimapArrow", Minimap);
+arrow:SetPoint("CENTER", Minimap, "CENTER", 0, 0);
+if ( Minimap.GetFrameLevel and arrow.SetFrameLevel ) then
+	-- over the pins
+	arrow:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 5);
+end
+arrow:Hide();
+G.arrow = arrow;
+G.arrowTex = arrow:CreateTexture(nil, "OVERLAY");
+G.arrowTex:SetTexture(G.ARROW.tex);
+G.arrowTex:SetAllPoints(arrow);
+
+-- Which way you face (radians, north 0, counter-clockwise), or nil.
+function G.Facing()
+	local p = type(AZS_GetPlayerPosition) == "function" and AZS_GetPlayerPosition();
+	return type(p) == "table" and type(p.facing) == "number" and p.facing or nil;
+end
+
+-- Survivor UI drawing a marker of its own in the arrow's place.
+function G.OtherMarker()
+	if ( not ( IsAddOnLoaded and IsAddOnLoaded("SurvivorUI") ) or type(SurvivorUI_HeroMarker) ~= "function" ) then
+		return false;
+	end
+	local ok, look = pcall(SurvivorUI_HeroMarker);
+	return ok and look ~= nil and look ~= "game";
+end
+
+-- The arrow turned `f` radians: a corner dx, dy from the middle (y down) shows the image at its
+-- middle + (dx cos - dy sin, dx sin + dy cos).
+function G.TurnArrow(f)
+	local c, s, u, v = math.cos(f), math.sin(f), G.ARROW.u, G.ARROW.v;
+	G.arrowTex:SetTexCoord(
+		u - 0.5 * c + 0.5 * s, v - 0.5 * s - 0.5 * c,
+		u - 0.5 * c - 0.5 * s, v - 0.5 * s + 0.5 * c,
+		u + 0.5 * c + 0.5 * s, v + 0.5 * s - 0.5 * c,
+		u + 0.5 * c - 0.5 * s, v + 0.5 * s + 0.5 * c);
+	G.arrowF = f;
+end
+
+-- Each 0.05 sec: ours in the middle while the game says which way you face, else the game's back.
+function G.UpdateArrow()
+	local other = G.OtherMarker();
+	local f = not other and Minimap.SetPlayerModel and G.Facing();
+	if ( f ) then
+		if ( not G.arrowAway or G.arrowRetake ) then
+			pcall(Minimap.SetPlayerModel, Minimap, "");
+			G.arrowAway, G.arrowRetake = true, nil;
+		end
+		-- "Zed Offset" (the range ring's page): nudged from the middle, if you like
+		local db = AST.State();
+		local s = db and G.MR();
+		local ox, oy = s and tonumber(s.mmArrowX) or 0, s and tonumber(s.mmArrowY) or 0;
+		if ( G.arrowX ~= ox or G.arrowY ~= oy ) then
+			arrow:ClearAllPoints();
+			arrow:SetPoint("CENTER", Minimap, "CENTER", ox, oy);
+			G.arrowX, G.arrowY = ox, oy;
+		end
+		local size = G.ARROW.size * (Minimap:GetWidth() or 140) / 140;
+		if ( G.arrowSize ~= size ) then
+			arrow:SetWidth(size);
+			arrow:SetHeight(size);
+			G.arrowSize = size;
+		end
+		if ( not G.arrowF ) then
+			G.TurnArrow(f);
+		end
+		if ( not arrow:IsShown() ) then
+			arrow:Show();
+		end
+	else
+		if ( arrow:IsShown() ) then
+			arrow:Hide();
+		end
+		if ( G.arrowAway ) then
+			G.arrowAway = nil;
+			-- (Survivor UI's marker: it has the arrow away itself, and puts it back itself)
+			if ( not other and Minimap.SetPlayerModel ) then
+				pcall(Minimap.SetPlayerModel, Minimap, ARROW_MODEL);
+			end
+		end
+	end
+end
+
+-- Turned each frame it shows, only when you turn.
+arrow:SetScript("OnUpdate", function()
+	local f = G.Facing();
+	if ( f and ( not G.arrowF or math.abs(f - G.arrowF) > 0.002 ) ) then
+		G.TurnArrow(f);
+	end
+end);
+
 -- The game's own red flag on the nearest guardian: always hidden while you play with this addon
 -- (the pins show the guardians), shown again whenever you're not in a run: as you leave the world or
 -- log out, or out of a run. It's the game's own setting and outlives the addon, so the addon never
@@ -826,8 +931,8 @@ frame:SetScript("OnUpdate", function()
 		-- (SurvivorsDragonUi's is MEDIUM) after these were made
 		if ( Minimap.GetFrameStrata ) then
 			local ms, ml = Minimap:GetFrameStrata(), Minimap:GetFrameLevel() or 1;
-			local own = { { frame, 4 }, { G.ring, 3 }, { getglobal("ASTMinimapButton"), 10 } };
-			for i = 1, 3 do
+			local own = { { frame, 4 }, { G.ring, 3 }, { getglobal("ASTMinimapButton"), 10 }, { G.arrow, 5 } };
+			for i = 1, 4 do
 				local f, up = own[i][1], own[i][2];
 				local fs = f and f:GetFrameStrata();
 				if ( f and ms and fs ) then
@@ -850,6 +955,7 @@ frame:SetScript("OnUpdate", function()
 			end
 		end
 		G.UpdatePins();
+		G.UpdateArrow();
 		local phase = type(AZS_GetPhase) == "function" and AZS_GetPhase();
 		-- (not for a moment after leaving: the world may still tick on its way out)
 		G.Flag(phase ~= nil and not ( G.leaving and GetTime() - G.leaving < 3 ));
@@ -865,6 +971,8 @@ frame:RegisterEvent("PLAYER_ENTERING_WORLD");
 frame:SetScript("OnEvent", function()
 	if ( event == "PLAYER_ENTERING_WORLD" ) then
 		G.leaving = nil;
+		-- (taken away again, in case the new world brought the game's arrow back)
+		G.arrowRetake = true;
 	elseif ( event == "PLAYER_LEAVING_WORLD" or event == "PLAYER_LOGOUT" ) then
 		-- leaving the game (or reloading): the flag back on
 		G.leaving = GetTime();

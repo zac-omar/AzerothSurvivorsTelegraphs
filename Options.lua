@@ -721,13 +721,17 @@ local function Color(panel, label, when, key, tbl)
 end
 
 -- A text that keeps itself up to date (`get` four times a second), `h` tall for more lines.
-local function Text(panel, label, when, get, h)
+-- (`note`: in a check box's hint grey, as a note on the rows above it)
+local function Text(panel, label, when, get, h, note)
 	local row = Row(panel, label, when, h);
 	local text = Label(row, "");
 	text:SetPoint("TOPLEFT", row, "TOPLEFT", CX, -4);
 	text:SetPoint("RIGHT", row, "RIGHT", 0, 0);
 	text:SetJustifyH("LEFT");
 	text:SetJustifyV("TOP");
+	if ( note ) then
+		text:SetTextColor(0.55, 0.55, 0.6);
+	end
 	if ( h ) then
 		text:SetHeight(h - 4);
 	end
@@ -1482,6 +1486,21 @@ local function RangeRows(panel)
 	Check(panel, "Fill", Ring, Get("mmFill"), Put("mmFill"), "A faint disc inside the ring");
 	Stepper(panel, "Fill opacity", Filled, Get("mmFillA"), Put("mmFillA"), 0.05, 0.05, 0.6, Pct);
 	Check(panel, "Show the range", Ring, Get("mmText"), Put("mmText"), "Its yards over the ring");
+	-- "Zed Offset": the arrow this addon draws in the minimap's middle, nudged if it looks off
+	Section(panel, "Your arrow");
+	local function Way(plus, minus)
+		return function(v)
+			if ( v == 0 ) then
+				return L("In the middle");
+			end
+			return string.format(L(v > 0 and plus or minus), math.abs(v));
+		end;
+	end
+	Stepper(panel, "Zed Offset", Ring, Get("mmArrowX"), Put("mmArrowX"), 0.5, -10, 10, Way("%g px right", "%g px left"));
+	Stepper(panel, "", Ring, Get("mmArrowY"), Put("mmArrowY"), 0.5, -10, 10, Way("%g px up", "%g px down"));
+	Text(panel, "", Ring, function()
+		return "Nudges your minimap arrow from the very middle, where this addon draws it so the range ring sits round it (the game's own arrow sat about 2 px up and to the right). Shift-click: 5 steps.";
+	end, 72, true);
 	panel.tag = nil;
 end
 
